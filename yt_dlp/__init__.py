@@ -469,7 +469,7 @@ def validate_options(opts):
     opts.match_filter = match_filter_func(opts.match_filter, opts.breaking_match_filter)
 
     if opts.download_archive is not None:
-        opts.download_archive = expand_path(opts.download_archive)
+        validate_outtmpl(opts.download_archive, 'download archive filename')
 
     if opts.ffmpeg_location is not None:
         opts.ffmpeg_location = expand_path(opts.ffmpeg_location)

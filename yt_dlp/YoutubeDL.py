@@ -136,7 +136,6 @@ from .utils import (
     get_domain,
     int_or_none,
     iri_to_uri,
-    is_path_like,
     join_nonempty,
     locked_file,
     make_archive_id,
@@ -839,26 +838,6 @@ class YoutubeDL:
             except UnsafeExecExpansionError as e:
                 self.report_error(e)
                 raise
-
-        def preload_download_archive(fn):
-            """Preload the archive, if any is specified"""
-            archive = set()
-            if fn is None:
-                return archive
-            elif not is_path_like(fn):
-                return fn
-
-            self.write_debug(f'Loading archive file {fn!r}')
-            try:
-                with locked_file(fn, 'r', encoding='utf-8') as archive_file:
-                    for line in archive_file:
-                        archive.add(line.strip())
-            except OSError as ioe:
-                if ioe.errno != errno.ENOENT:
-                    raise
-            return archive
-
-        self.archive = preload_download_archive(self.params.get('download_archive'))
 
     def _clean_js_runtimes(self, runtimes):
         if not (
@@ -1571,7 +1550,7 @@ class YoutubeDL:
 
         return self.get_output_path(dir_type, filename)
 
-    def _match_entry(self, info_dict, incomplete=False, silent=False):
+    def _match_entry(self, info_dict, incomplete=False, silent=False, check_archive=True):
         """Returns None if the file should be downloaded"""
         _type = 'video' if 'playlist-match-filter' in self.params['compat_opts'] else info_dict.get('_type', 'video')
         assert incomplete or _type == 'video', 'Only video result can be considered complete'
@@ -1644,11 +1623,12 @@ class YoutubeDL:
                         return f'Skipping {video_title}'
             return ret
 
-        if self.in_download_archive(info_dict):
+        if check_archive is True and self.in_download_archive(info_dict):
+            filename = self.prepare_filename(info_dict, outtmpl=self.params.get('download_archive'))
             reason = ''.join((
-                format_field(info_dict, 'id', f'{self._format_screen("%s", self.Styles.ID)}: '),
-                format_field(info_dict, 'title', f'{self._format_screen("%s", self.Styles.EMPHASIS)} '),
-                'has already been recorded in the archive'))
+                format_field(info_dict, 'id', f'"{self._format_screen("%s", self.Styles.ID)}'),
+                format_field(info_dict, 'title', f': {self._format_screen("%s", self.Styles.EMPHASIS)}'),
+                f'" has already been recorded in archive file "{filename}"'))
             break_opt, break_err = 'break_on_existing', ExistingVideoReached
         else:
             try:
@@ -1707,18 +1687,10 @@ class YoutubeDL:
                 self.report_warning('The program functionality for this site has been marked as broken, '
                                     'and will probably not work.')
 
-            temp_id = ie.get_temp_id(url)
-            if temp_id is not None and self.in_download_archive({'id': temp_id, 'ie_key': key}):
-                self.to_screen(f'[download] {self._format_screen(temp_id, self.Styles.ID)}: '
-                               'has already been recorded in the archive')
-                if self.params.get('break_on_existing', False):
-                    raise ExistingVideoReached
-                break
             return self.__extract_info(url, self.get_info_extractor(key), download, extra_info, process)
-        else:
-            extractors_restricted = self.params.get('allowed_extractors') not in (None, ['default'])
-            self.report_error(f'No suitable extractor{format_field(ie_key, None, " (%s)")} found for URL {url}',
-                              tb=False if extractors_restricted else None)
+        extractors_restricted = self.params.get('allowed_extractors') not in (None, ['default'])
+        self.report_error(f'No suitable extractor{format_field(ie_key, None, " (%s)")} found for URL {url}',
+                          tb=False if extractors_restricted else None)
 
     def _handle_extraction_exceptions(func):
         @functools.wraps(func)
@@ -3872,25 +3844,38 @@ class YoutubeDL:
         return make_archive_id(extractor, video_id)
 
     def in_download_archive(self, info_dict):
-        if not self.archive:
+        download_archive_param = self.params.get('download_archive')
+        if download_archive_param is None:
             return False
+
+        archive = set()
+        filename = self.prepare_filename(info_dict, outtmpl=download_archive_param)
+        if self._ensure_dir_exists(filename):
+            try:
+                with locked_file(filename, 'r', encoding='utf-8') as archive_file:
+                    for line in archive_file:
+                        archive.add(line.strip())
+            except OSError as ioe:
+                if ioe.errno != errno.ENOENT:
+                    raise
 
         vid_ids = [self._make_archive_id(info_dict)]
         vid_ids.extend(info_dict.get('_old_archive_ids') or [])
-        return any(id_ in self.archive for id_ in vid_ids)
+        return any(id_ in archive for id_ in vid_ids)
 
     def record_download_archive(self, info_dict):
-        fn = self.params.get('download_archive')
-        if fn is None:
+        download_archive_param = self.params.get('download_archive')
+        if download_archive_param is None:
             return
+
         vid_id = self._make_archive_id(info_dict)
         assert vid_id
 
-        self.write_debug(f'Adding to archive: {vid_id}')
-        if is_path_like(fn):
-            with locked_file(fn, 'a', encoding='utf-8') as archive_file:
+        filename = self.prepare_filename(info_dict, outtmpl=download_archive_param)
+        self.write_debug(f'Adding "{vid_id}" to archive file "{filename}"')
+        if self._ensure_dir_exists(filename):
+            with locked_file(filename, 'a', encoding='utf-8') as archive_file:
                 archive_file.write(vid_id + '\n')
-        self.archive.add(vid_id)
 
     @staticmethod
     def format_resolution(format, default='unknown'):
